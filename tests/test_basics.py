@@ -97,3 +97,41 @@ def test_naip_features_on_synthetic_image():
     F = feature_matrix(trees, ["h", "n_ndvi_c", "n_ndvi_r3"])
     assert F[0, 0] == 10.0
     assert F[0, 1] > 0.3 > F[0, 2]  # green inside the crown, diluted over the 3 m disk
+
+
+@pytest.mark.parametrize("key", assets.all_keys()[len(TYPES) + 1:])
+def test_forest_assets(key):
+    spec = assets.spec_of(key)
+    for season, detail in (("summer", "low"), ("winter", "low"), ("summer", "high")):
+        prims, tris = assets.build_mesh(spec, season, seed=1, detail=detail)
+        P = np.vstack([p["pos"] for p in prims])
+        assert P[:, 2].min() >= -0.05 and P[:, 2].max() <= 1.1
+        assert tris < (5000 if detail == "low" else 25000)
+
+
+def test_forest_split_on_simulated_plot():
+    from treespass import synthetic as S
+
+    trees = S.plot(size=60.0, density=450, evergreen=0.5, seed=3, understory=60)
+    P = S.points(trees, size=60.0, ppm2=20.0, seed=4)
+    g, ground, h, lab, tree, hag, markers = segment.segment(P, (-15, -15, 75, 75), low="under", method="forest")
+    r = S.score(trees, g, lab, (0, 0, 60, 60))
+    assert r["recall"] > 0.55 and r["precision"] > 0.8
+
+
+def test_leaf_mixture_separates_two_groups():
+    from treespass import species as SP
+
+    rng = np.random.default_rng(0)
+    trees = []
+    for i in range(400):
+        ev = i < 150
+        trees.append(dict(height_m=18.0, features=dict(pen_first=rng.normal(0.15 if ev else 0.38, 0.05),
+                                                     lo_ndvi=rng.normal(0.30 if ev else 0.14, 0.04)), ev=ev))
+    p, info = SP.leaf_mixture(trees)
+    assert info["used"]
+    acc = np.mean([(pp >= 0.5) == t["ev"] for pp, t in zip(p, trees)])
+    assert acc > 0.95
+    SP.assign_leaf_mixture(trees)
+    SP.assign_forest(trees := [dict(t, crown_diam_m=4.0, crown_base_m=5.0) for t in trees])
+    assert all("~" in t["type"] for t in trees)

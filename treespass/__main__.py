@@ -42,6 +42,8 @@ def main(argv=None):
     r.add_argument("--low", choices=["none", "under", "all"], default="under",
                    help="low vegetation (class 3): none, only under medium/high returns (default), or all")
     r.add_argument("--model", help="species-type model (.joblib) from `train`")
+    r.add_argument("--method", choices=["urban", "forest"], default="urban",
+                   help="crown split settings: urban street trees, or closed forest canopy")
     r.add_argument("--crs", type=int, default=6348)
     r.add_argument("--out", required=True)
     inv_args(r)
@@ -60,6 +62,16 @@ def main(argv=None):
     y = sub.add_parser("types", help="(re)assign species types in a run with a trained model")
     y.add_argument("--run", required=True)
     y.add_argument("--model", required=True)
+
+    fo = sub.add_parser("forest", help="evergreen or deciduous per tree, then a forest tree model per tree")
+    fo.add_argument("--run", required=True)
+    fo.add_argument("--ortho", default=None, help="leaf-off 4-band photos (glob), e.g. MassGIS 2021 15 cm JP2s")
+    fo.add_argument("--leaf-model", default=None, help="trained evergreen model, used where the mixture cannot be")
+
+    lf = sub.add_parser("train-leaf", help="train the evergreen-or-deciduous model from blind runs and an inventory")
+    lf.add_argument("--runs", nargs="+", required=True)
+    lf.add_argument("--out", required=True)
+    inv_args(lf)
 
     a = sub.add_parser("assets", help="write the static tree assets (GLB per type and season)")
     a.add_argument("--out", required=True)
@@ -83,6 +95,7 @@ def main(argv=None):
     v.add_argument("--out", required=True)
     v.add_argument("--extra", nargs="*", default=[], help="GLBs in the same ENU frame (eavesdrip buildings, ground)")
     v.add_argument("--title", default=None)
+    v.add_argument("--ground", default=None, help="LAZ to build a bare-earth ground mesh from (class 2)")
     frame_args(v)
 
     c = sub.add_parser("verify", help="compare a blind run with an inventory")
@@ -104,7 +117,8 @@ def main(argv=None):
         from .species import TypeModel
 
         model = TypeModel.load(a_.model) if a_.model else None
-        meta, _ = run(a_.laz, a_.out, a_.core, halo=a_.halo, low=a_.low, inventory=_inv(a_), model=model, crs=a_.crs)
+        meta, _ = run(a_.laz, a_.out, a_.core, halo=a_.halo, low=a_.low, inventory=_inv(a_), model=model, crs=a_.crs,
+                      method=a_.method)
         print(json.dumps(meta))
     elif a_.cmd == "train":
         from .train import train
@@ -122,6 +136,17 @@ def main(argv=None):
         from .run import retype
 
         print(json.dumps(retype(a_.run, a_.model)))
+    elif a_.cmd == "forest":
+        from .run import forest
+
+        print(json.dumps(forest(a_.run, a_.ortho, a_.leaf_model)))
+    elif a_.cmd == "train-leaf":
+        from .train import train_leaf
+
+        if not a_.inventory:
+            sys.exit("train-leaf needs --inventory")
+        r = train_leaf(a_.runs, a_.inventory, a_.out, fields=dict(genus_field=a_.genus_field))
+        print(json.dumps(r["cv_leave_one_area_out"]))
     elif a_.cmd == "assets":
         from .assets import build_all
 
@@ -134,7 +159,8 @@ def main(argv=None):
     elif a_.cmd == "viewer":
         from .viewer import build
 
-        print(build(a_.run, a_.out, grid=a_.geoid_grid, geoid=a_.geoid, crs=a_.crs, extras=a_.extra, title=a_.title))
+        print(build(a_.run, a_.out, grid=a_.geoid_grid, geoid=a_.geoid, crs=a_.crs, extras=a_.extra, title=a_.title,
+                    ground=a_.ground))
     elif a_.cmd == "verify":
         from .verify import verify
 

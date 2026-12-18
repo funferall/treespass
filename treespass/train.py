@@ -108,3 +108,36 @@ def train(run_dirs, inventory, out_path, threshold=0.35, radius=3.0, fields=None
     counts = {kk: int((y == kk).sum()) for kk in SP.KEYS + [SP.FALLBACK]}
     return dict(cv_leave_one_area_out=cv, train_counts=counts, areas=names, threshold=threshold, features=names_f,
                 cv_pairs=dict(true=list(map(str, cv_true)), p=np.concatenate(cv_p).round(4).tolist()))
+
+
+def leaf_scores(y, p, threshold=0.5):
+    """y: 1 evergreen, 0 deciduous. Accuracy, per-class recall and balanced accuracy."""
+    y, pred = np.asarray(y, int), (np.asarray(p) >= threshold).astype(int)
+    rec = {c: float((pred[y == v] == v).mean()) if (y == v).any() else None for c, v in (("evergreen", 1), ("deciduous", 0))}
+    out = dict(n=int(len(y)), n_evergreen=int(y.sum()), accuracy=float((pred == y).mean()), recall=rec)
+    out["balanced_accuracy"] = float(np.mean([v for v in rec.values() if v is not None]))
+    return out
+
+
+def train_leaf(run_dirs, inventory, out_path, radius=3.0, fields=None, threshold=0.5, features=None, log=print):
+    """Evergreen-or-deciduous model from blind runs labelled by an inventory, scored leaving one area out."""
+    features = list(features or SP.LEAF_FEATURES)
+    sets = {}
+    for r in run_dirs:
+        s = labelled(r, inventory, radius, fields, features)
+        leaf = np.array([SP.leaf_of_genus(g) for g in s["genus"]], dtype=object)
+        k = leaf != None  # noqa: E711
+        sets[Path(r).name] = dict(F=s["F"][k], y=(leaf[k] == "evergreen").astype(int))
+        log(f"{Path(r).name}: {int(k.sum())} matched, {int((leaf[k] == 'evergreen').sum())} evergreen")
+    names = list(sets)
+    yt, pp = [], []
+    for hold in names:
+        tr = [n for n in names if n != hold]
+        m = SP.LeafModel(threshold).fit(np.concatenate([sets[n]["F"] for n in tr]), np.concatenate([sets[n]["y"] for n in tr]), features)
+        yt.append(sets[hold]["y"]); pp.append(m.proba(sets[hold]["F"]))
+    yt, pp = np.concatenate(yt), np.concatenate(pp)
+    cv = leaf_scores(yt, pp, threshold)
+    model = SP.LeafModel(threshold).fit(np.concatenate([sets[n]["F"] for n in names]), np.concatenate([sets[n]["y"] for n in names]), features)
+    model.save(out_path)
+    return dict(cv_leave_one_area_out=cv, areas=names, threshold=threshold, features=features,
+                cv_pairs=dict(true=yt.tolist(), p=pp.round(4).tolist()))

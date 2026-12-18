@@ -13,7 +13,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from . import gltf
-from .species import FALLBACK, TYPES
+from .species import CBH_BINS, FALLBACK, FOREST, TYPES
 
 SEASONS = ("summer", "autumn", "winter", "spring")
 
@@ -34,6 +34,10 @@ SHAPES = {
     "cone": lambda t: np.clip((1 - t) ** 1.05 * np.clip(t * 8 + 0.2, 0, 1), 0, 1),
     "column": lambda t: np.clip((1 - t ** 2.2) ** 0.7, 0, 1),
     "open": lambda t: _ellipsoid(t) ** 0.6,
+    # old forest white pine: tiers of near-level limbs and a flattened, uneven top
+    "tiered": lambda t: np.clip((0.6 + 0.4 * np.abs(np.sin(t * 3.0 * np.pi + 0.4))) * (0.75 + 0.25 * t) * np.sqrt(np.clip(1 - t ** 6, 0, 1))
+                                * np.clip(t * 5 + 0.3, 0, 1), 0, 1),
+    "spire": lambda t: np.clip((1 - t) ** 1.25 * np.clip(t * 10 + 0.4, 0, 1), 0, 1),
 }
 
 # Per type: crown shape, crown base (fraction of height), width/height of the grown model,
@@ -69,6 +73,55 @@ SPEC = {
     FALLBACK: dict(shape="oval", cbh=0.30, width=0.70, n=850, blob=0.055, bark=(0.36, 0.33, 0.30),
                    summer=(0.30, 0.45, 0.20), autumn=(0.62, 0.50, 0.22), spring=(0.55, 0.63, 0.28)),
 }
+
+
+# Forest forms (Massachusetts woods). Forest-grown trees self-prune, so crowns sit on long clear trunks and are
+# narrower than open-grown ones; the crown base comes from the measured tree (CBH_BINS variants), not from here.
+FOREST_SPEC = {
+    "white_pine": dict(shape="tiered", cbh=0.4, width=0.80, n=950, blob=0.06, bark=(0.33, 0.28, 0.25),
+                       summer=(0.20, 0.36, 0.24), winter=(0.19, 0.33, 0.22), evergreen=True, whorls=True, up=-0.05,
+                       sparse=0.7, crook=0.2),
+    "hemlock": dict(shape="cone", cbh=0.3, width=0.55, n=1000, blob=0.07, bark=(0.38, 0.27, 0.22),
+                    summer=(0.10, 0.22, 0.12), evergreen=True, whorls=True, dense=True, up=0.0),
+    "spruce_fir": dict(shape="spire", cbh=0.3, width=0.32, n=1100, blob=0.075, bark=(0.36, 0.30, 0.26),
+                       summer=(0.12, 0.25, 0.18), evergreen=True, whorls=True, dense=True, up=0.0),
+    "forest_oak": dict(shape="spreading", cbh=0.45, width=0.80, n=850, blob=0.06, bark=(0.30, 0.28, 0.26),
+                       summer=(0.20, 0.33, 0.13), autumn=(0.55, 0.30, 0.13), spring=(0.52, 0.58, 0.26), crook=0.35),
+    "forest_maple": dict(shape="oval", cbh=0.45, width=0.65, n=850, blob=0.055, bark=(0.40, 0.38, 0.35),
+                         summer=(0.24, 0.42, 0.16), autumn=(0.88, 0.30, 0.10), spring=(0.62, 0.40, 0.30)),
+    "forest_birch": dict(shape="upright", cbh=0.45, width=0.45, n=650, blob=0.045, bark=(0.60, 0.57, 0.52),
+                         bark2=(0.85, 0.83, 0.78), summer=(0.38, 0.55, 0.21), autumn=(0.90, 0.78, 0.22),
+                         spring=(0.60, 0.70, 0.32), sparse=0.75, up=0.3),
+}
+
+
+def spec_of(key):
+    """Asset spec for a type key: an urban type ("maple"), or a forest form with its crown-base variant
+    ("hemlock~1" = second crown-base bin)."""
+    if key in SPEC:
+        return SPEC[key]
+    base, _, i = str(key).partition("~")
+    if base in FOREST_SPEC:
+        spec = dict(FOREST_SPEC[base])
+        if i:
+            spec["cbh"] = CBH_BINS[FOREST[base][1]][int(i)]
+        return spec
+    return SPEC[FALLBACK]
+
+
+def all_keys():
+    """Every asset key in a fixed order (so seeds stay stable)."""
+    return list(TYPES) + [FALLBACK] + [f"{b}~{i}" for b in FOREST for i in range(3)]
+
+
+def keys_in(trees):
+    present = {t.get("type") or FALLBACK for t in trees}
+    return [k for k in all_keys() if k in present]
+
+
+def seed_of(key, seed=2026):
+    keys = all_keys()
+    return seed + (keys.index(key) if key in keys else 0)
 
 
 def season_colour(spec, season):
@@ -186,13 +239,15 @@ def _ico():
 ICO_V, ICO_F = _ico()
 
 
-def build_mesh(spec, season, seed=0):
-    """Return list of primitives (bark, foliage) in z-up unit space, plus a triangle count."""
+def build_mesh(spec, season, seed=0, detail="high"):
+    """Return list of primitives (bark, foliage) in z-up unit space, plus a triangle count.
+    detail="low" keeps a few thousand triangles per tree, for forests of many thousand trees."""
+    low = detail == "low"
     rng = np.random.default_rng(seed + 7)
     P, par, rad = grow(spec, seed)
     col = season_colour(spec, season)
     # in leaf the finest twigs are hidden by foliage, so skip them
-    min_r = 0.006 if col is not None else 0.0
+    min_r = (0.006 if col is not None else 0.0) if not low else (0.014 if col is not None else 0.007)
     bp, bn, bi, bc = [], [], [], []
     nv = 0
     bark = np.array(spec["bark"])
@@ -200,7 +255,7 @@ def build_mesh(spec, season, seed=0):
     for i in range(1, len(P)):
         if rad[i] < min_r:
             continue
-        sides = 6 if rad[i] > 0.012 else 4
+        sides = (6 if rad[i] > 0.012 else 4) if not low else (5 if rad[i] > 0.02 else 3)
         r = _tube(P[par[i]], P[i], rad[par[i]] if par[i] > 0 else rad[i], rad[i], sides)
         if r is None:
             continue
@@ -224,13 +279,13 @@ def build_mesh(spec, season, seed=0):
         cand = cand[P[cand, 2] > spec["cbh"] * 0.8]
         keep = rng.uniform(size=len(cand)) < spec.get("sparse", 1.0)
         cand = cand[keep]
-        cap = 900 if spec.get("dense") else 700
+        cap = (900 if spec.get("dense") else 700) if not low else (170 if spec.get("dense") else 130)
         if len(cand) > cap:
             cand = rng.choice(cand, cap, replace=False)
         lp, ln, li, lc = [], [], [], []
         base = np.array(col)
         for k, i in enumerate(cand):
-            s = spec["blob"] * rng.uniform(0.7, 1.3)
+            s = spec["blob"] * rng.uniform(0.7, 1.3) * (1.0 if not low else 1.6)
             sq = np.array([1 / spec["width"] * 0.6 + 0.4, 1 / spec["width"] * 0.6 + 0.4, 1.0])
             v = ICO_V * s * np.array([1, 1, 0.8]) / sq * [1, 1, 1]
             lp.append(P[i] + v)
@@ -252,10 +307,10 @@ def to_yup(p):
     return np.column_stack([p[:, 0], p[:, 2], -p[:, 1]]).astype(np.float32)
 
 
-def add_asset(g, ttype, season, seed=0):
+def add_asset(g, ttype, season, seed=0, detail="high"):
     """Add one asset mesh to a GLB builder; returns the mesh index."""
-    spec = SPEC[ttype]
-    prims, _ = build_mesh(spec, season, seed)
+    spec = spec_of(ttype)
+    prims, _ = build_mesh(spec, season, seed, detail)
     mats = {}
     out = []
     for p in prims:
@@ -270,13 +325,13 @@ def build_all(out_dir, seasons=SEASONS, seed=2026):
     """Write one GLB per type and season (unit size) plus a catalog. Returns the catalog."""
     os.makedirs(out_dir, exist_ok=True)
     cat = {}
-    for k, ttype in enumerate(list(TYPES) + [FALLBACK]):
-        spec = SPEC[ttype]
+    for k, ttype in enumerate(all_keys()):
+        spec = spec_of(ttype)
         for season in seasons:
             g = gltf.GLB()
             m = add_asset(g, ttype, season, seed + k)
             g.node(m, name=f"{ttype}-{season}")
-            path = os.path.join(out_dir, f"{ttype}_{season}.glb")
+            path = os.path.join(out_dir, f"{ttype.replace('~', '_')}_{season}.glb")
             g.write(path)
             _, tris = build_mesh(spec, season, seed + k)
             cat.setdefault(ttype, {})[season] = dict(file=os.path.basename(path), triangles=int(tris))

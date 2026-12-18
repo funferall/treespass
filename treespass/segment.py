@@ -76,25 +76,46 @@ def vegetation(P, g, ground, low="under"):
 
 # tree-top search: radius = clip(TOP_A + TOP_B * height, TOP_LO, TOP_HI) metres; CHM smoothing sigma in cells
 TOP = dict(a=1.0, b=0.10, lo=1.5, hi=4.0, sigma=1.0)
+# forest: the same reverse (inverted-CHM) watershed with less smoothing and a smaller top radius, sized for
+# forest-grown crowns; with h > 0 the markers are only peaks standing h metres above the saddle to a higher peak
+FOREST = dict(a=0.5, b=0.06, lo=1.0, hi=3.0, sigma=0.5, h=0.0)  # h=0: plain local maxima (best on simulated plots)
+METHODS = {"urban": TOP, "forest": FOREST}
 
 
-def chm(P, g, tree, hag):
+def chm(P, g, tree, hag, sigma=None):
     r, c = g.rc(P["x"][tree], P["y"][tree])
     h = np.zeros(g.ny * g.nx)
     np.maximum.at(h, r * g.nx + c, np.clip(hag[tree], 0, 60))
     h = ndi.grey_closing(h.reshape(g.ny, g.nx), size=3)  # pit filling
-    return h, ndi.gaussian_filter(h, TOP["sigma"])
+    return h, ndi.gaussian_filter(h, TOP["sigma"] if sigma is None else sigma)
 
 
-def tops(chs, g, min_h=3.0):
-    """Local maxima with a search radius that grows with height (taller trees have wider crowns)."""
+def hmax_peaks(chs, h, min_h=3.0):
+    """One cell per regional maximum of the CHM whose dynamic (height above the saddle to a higher peak) is >= h."""
+    from skimage.morphology import h_maxima
+
+    m = h_maxima(np.where(chs >= min_h, chs, 0).astype(np.float64), h).astype(bool) & (chs >= min_h)
+    L, n = ndi.label(m)
+    if n == 0:
+        return np.zeros((0, 2), int)
+    pos = ndi.maximum_position(chs, L, np.arange(1, n + 1))
+    return np.array(pos, int)
+
+
+def tops(chs, g, min_h=3.0, p=None, method="urban"):
+    """Tree tops: local maxima (urban) or h-maxima (forest), thinned with a search radius that grows
+    with height (taller trees have wider crowns)."""
     from skimage.feature import peak_local_max
 
-    pk = peak_local_max(chs, min_distance=2, threshold_abs=min_h, exclude_border=False)
+    p = p or METHODS[method]
+    if method == "forest" and p.get("h", 0) > 0:
+        pk = hmax_peaks(chs, p["h"], min_h)
+    else:
+        pk = peak_local_max(chs, min_distance=2, threshold_abs=min_h, exclude_border=False)
     if len(pk) == 0:
         return pk
     h = chs[pk[:, 0], pk[:, 1]]
-    rad = np.clip(TOP["a"] + TOP["b"] * h, TOP["lo"], TOP["hi"]) / g.res  # cells; about the crown radius of an urban tree that tall
+    rad = np.clip(p["a"] + p["b"] * h, p["lo"], p["hi"]) / g.res  # cells; about the crown radius of a tree that tall
     T = cKDTree(pk)
     keep = np.ones(len(pk), bool)
     order = np.argsort(-h)
@@ -107,8 +128,11 @@ def tops(chs, g, min_h=3.0):
     return pk[keep]
 
 
-def segment(P, box, low="under", seeds=None, min_h=3.0):
-    """Returns (ground, chm, labels, tree mask, hag, markers) where markers is a list of dicts.
+def segment(P, box, low="under", seeds=None, min_h=3.0, method="urban", params=None):
+    """method "urban" (local-maxima tops) or "forest" (h-maxima tops); both grow the crowns with a
+    marker-controlled watershed on the inverted, smoothed CHM. params overrides the method's settings.
+
+    Returns (ground, chm, labels, tree mask, hag, markers) where markers is a list of dicts.
 
     seeds: optional (N, 2) array of known trunk positions (e.g. a town inventory, in the working CRS).
     Each seed is snapped to the highest smoothed canopy cell within 1.5 m; extra local maxima more than
@@ -117,7 +141,9 @@ def segment(P, box, low="under", seeds=None, min_h=3.0):
     g = Grid(box)
     ground = dtm(P, g)
     tree, hag = vegetation(P, g, ground, low)
-    h, chs = chm(P, g, tree, hag)
+    p = dict(METHODS[method])
+    p.update(params or {})
+    h, chs = chm(P, g, tree, hag, p["sigma"])
     markers = []
     if seeds is not None and len(seeds):
         win = int(1.5 / g.res)
@@ -132,7 +158,7 @@ def segment(P, box, low="under", seeds=None, min_h=3.0):
             rr, cc = a + i[0], b + i[1]
             if chs[rr, cc] >= 2.0:
                 markers.append(dict(r=rr, c=cc, seed=k))
-    pk = tops(chs, g, min_h)
+    pk = tops(chs, g, min_h, p, method)
     if len(pk):
         if markers:
             S = cKDTree([(m["r"], m["c"]) for m in markers])
@@ -144,7 +170,7 @@ def segment(P, box, low="under", seeds=None, min_h=3.0):
         if mk[m["r"], m["c"]] == 0:
             mk[m["r"], m["c"]] = i + 1
     mask = chs >= 2.0
-    lab = watershed(-chs, mk, mask=mask)
+    lab = watershed(-chs, mk, mask=mask, compactness=p.get("compactness", 0.0))
     return g, ground, h, lab, tree, hag, markers
 
 

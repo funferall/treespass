@@ -9,7 +9,7 @@ import numpy as np
 from . import measure as M
 from . import segment as S
 from . import species as SP
-from .lidar import read_las
+from .lidar import GROUND, read_las
 
 
 def load_inventory(path, crs, box, genus_field="genus", id_field=None, dbh_field=None):
@@ -44,7 +44,8 @@ def crown_polygon(lab, g, k, r0, r1, c0, c1):
     return p.buffer(0).simplify(0.25) if p.is_valid or p.buffer(0).area > 0 else None
 
 
-def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=6348, min_points=15, log=print):
+def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=6348, min_points=15, log=print,
+        method="urban", params=None):
     t0 = time.time()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -52,9 +53,17 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
     P = read_las([laz] if isinstance(laz, (str, Path)) else laz, box)
     inv = load_inventory(inventory["path"], crs, box, **inventory.get("fields", {})) if inventory else None
     seeds = inv["xy"] if inv is not None else None
-    g, ground, h, lab, tree, hag, markers = S.segment(P, box, low=low, seeds=seeds)
+    g, ground, h, lab, tree, hag, markers = S.segment(P, box, low=low, seeds=seeds, method=method, params=params)
     o, st, labs = S.tree_points(P, g, lab, tree, hag)
     cell_area = np.bincount(lab.ravel(), minlength=len(markers) + 1) * g.res**2
+    # leaf-off penetration under each crown: share of all returns and of first returns that reach the ground
+    pr, pc = g.rc(P["x"], P["y"])
+    pl = lab[pr, pc]
+    isg = P["classification"] == GROUND
+    first = P["return_number"] == 1
+    nl = len(markers) + 1
+    pen_all = np.bincount(pl, isg, nl) / np.maximum(np.bincount(pl, None, nl), 1)
+    pen_first = np.bincount(pl[first], isg[first], nl) / np.maximum(np.bincount(pl[first], None, nl), 1)
     objs = ndi_objects(lab)
     trees, used = [], set()
     for li, k in enumerate(labs):
@@ -67,6 +76,7 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
         seed = m["seed"]
         trunk = inv["xy"][seed] if seed >= 0 else None
         r = M.measure(pts, cell_area[k], trunk)
+        r["features"].update(pen_all=float(pen_all[k]), pen_first=float(pen_first[k]))
         tx, ty = r["trunk_xy"]
         if not (core[0] <= tx < core[2] and core[1] <= ty < core[3]):
             continue  # owned by a neighbouring tile
@@ -104,7 +114,7 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
     SP.assign(trees, model)
     meta = dict(
         laz=str(laz), core=list(core), halo=halo, low=low, crs=crs, n_points=int(len(P["x"])),
-        n_tree_points=int(tree.sum()), n_trees=len(trees), n_markers=len(markers),
+        method=method, n_tree_points=int(tree.sum()), n_trees=len(trees), n_markers=len(markers),
         n_inventory=int(len(inv["xy"])) if inv is not None else 0, seconds=round(time.time() - t0, 1),
     )
     (out / "trees.json").write_text(json.dumps(dict(meta=meta, trees=trees)))
@@ -130,6 +140,30 @@ def retype(run_dir, model_path):
     return {f"{s}:{k}": n for (s, k), n in Counter((t["type_src"], t["type"]) for t in d["trees"]).most_common()}
 
 
+def forest(run_dir, ortho=None, leaf_model=None, log=print):
+    """Forest pass on a run: leaf-off photo colour (if given), evergreen or deciduous per tree, and a forest tree
+    model per tree from its leaf habit and crown shape. Rewrites trees.json/.gpkg."""
+    from collections import Counter
+
+    run_dir = Path(run_dir)
+    if ortho:
+        from .leafoff import add_to_run
+
+        add_to_run(run_dir, ortho, log=log)
+    p = run_dir / "trees.json"
+    d = json.loads(p.read_text())
+    model = SP.LeafModel.load(leaf_model) if leaf_model else None
+    info = SP.assign_leaf_mixture(d["trees"], model)
+    SP.assign_forest(d["trees"])
+    d["meta"]["leaf"] = info
+    p.write_text(json.dumps(d))
+    write_gpkg(d["trees"], run_dir / "trees.gpkg", d["meta"]["crs"])
+    leaf = Counter(t["leaf"] for t in d["trees"])
+    forms = Counter(t["type_label"] for t in d["trees"])
+    log(f"leaf: {dict(leaf)}; forms: {dict(forms.most_common())}")
+    return dict(leaf=dict(leaf), forms=dict(forms), mixture=info)
+
+
 def ndi_objects(lab):
     from scipy import ndimage as ndi
 
@@ -138,7 +172,7 @@ def ndi_objects(lab):
 
 ATTRS = ["tid", "inv_id", "genus", "type", "type_label", "type_src", "type_conf", "height_m", "crown_base_m",
          "crown_diam_m", "crown_major_m", "crown_minor_m", "lean_deg", "lean_dir_deg", "ground_z", "n_points",
-         "trunk_src", "dbh_in"]
+         "trunk_src", "dbh_in", "leaf", "leaf_src", "leaf_p"]
 
 
 def write_gpkg(trees, path, crs):

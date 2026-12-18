@@ -9,7 +9,7 @@ FEATURES = [
     "elong", "n_points", "pts_per_m2", "frac_single", "frac_first", "mean_nret", "frac_low",
     "frac_high", "int_mean", "int_std", "int_p90", "lean_deg", "top_flat", "asym",
     *[f"vprof_{i}" for i in range(10)], *[f"rprof_{i}" for i in range(5)],
-    "r25", "r50", "r75", "z_rmax", "skew_z", "kurt_z", "hull_fill",
+    "r25", "r50", "r75", "z_rmax", "skew_z", "kurt_z", "hull_fill", "pen_all", "pen_first",
 ]
 
 

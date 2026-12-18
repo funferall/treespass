@@ -44,6 +44,8 @@ def main(argv=None):
     r.add_argument("--model", help="species-type model (.joblib) from `train`")
     r.add_argument("--method", choices=["urban", "forest"], default="urban",
                    help="crown split settings: urban street trees, or closed forest canopy")
+    r.add_argument("--surface", choices=["max", "pitfree"], default=None,
+                   help="canopy surface for the crown split (default: max for urban, pitfree for forest)")
     r.add_argument("--crs", type=int, default=6348)
     r.add_argument("--out", required=True)
     inv_args(r)
@@ -72,6 +74,19 @@ def main(argv=None):
     lf.add_argument("--runs", nargs="+", required=True)
     lf.add_argument("--out", required=True)
     inv_args(lf)
+
+    st = sub.add_parser("structure", help="DTM, DSM, nDSM, pit-free CHM, canopy cover, understory, stems and biomass")
+    st.add_argument("--run", required=True)
+    st.add_argument("--laz", required=True, nargs="+")
+    st.add_argument("--dem", default=None, help="bare-earth DEM GeoTIFF(s) (glob) to check the ground model against")
+    st.add_argument("--cell", type=float, default=10.0)
+
+    vi = sub.add_parser("vintages", help="canopy, crown condition and biomass change across NAIP years")
+    vi.add_argument("--run", required=True)
+    vi.add_argument("--chm", default=None, help="CHM GeoTIFF (default <run>/structure/chm.tif)")
+    vi.add_argument("--years", type=int, nargs="*", default=None, help="NAIP years (default: every summer year)")
+    vi.add_argument("--anchor", type=int, default=None, help="year the canopy classifier learns from")
+    vi.add_argument("--cell", type=float, default=10.0)
 
     a = sub.add_parser("assets", help="write the static tree assets (GLB per type and season)")
     a.add_argument("--out", required=True)
@@ -118,7 +133,7 @@ def main(argv=None):
 
         model = TypeModel.load(a_.model) if a_.model else None
         meta, _ = run(a_.laz, a_.out, a_.core, halo=a_.halo, low=a_.low, inventory=_inv(a_), model=model, crs=a_.crs,
-                      method=a_.method)
+                      method=a_.method, surface=a_.surface)
         print(json.dumps(meta))
     elif a_.cmd == "train":
         from .train import train
@@ -140,6 +155,17 @@ def main(argv=None):
         from .run import forest
 
         print(json.dumps(forest(a_.run, a_.ortho, a_.leaf_model)))
+    elif a_.cmd == "structure":
+        from .ecology import structure
+
+        structure(a_.run, a_.laz, dem=a_.dem, cell=a_.cell)
+    elif a_.cmd == "vintages":
+        import os
+
+        from .vintages import run_vintages
+
+        run_vintages(a_.run, a_.chm or os.path.join(a_.run, "structure", "chm.tif"), years=a_.years,
+                     anchor=a_.anchor, cell=a_.cell)
     elif a_.cmd == "train-leaf":
         from .train import train_leaf
 

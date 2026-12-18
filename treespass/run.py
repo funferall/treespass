@@ -45,7 +45,7 @@ def crown_polygon(lab, g, k, r0, r1, c0, c1):
 
 
 def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=6348, min_points=15, log=print,
-        method="urban", params=None):
+        method="urban", params=None, surface=None):
     t0 = time.time()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -53,7 +53,8 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
     P = read_las([laz] if isinstance(laz, (str, Path)) else laz, box)
     inv = load_inventory(inventory["path"], crs, box, **inventory.get("fields", {})) if inventory else None
     seeds = inv["xy"] if inv is not None else None
-    g, ground, h, lab, tree, hag, markers = S.segment(P, box, low=low, seeds=seeds, method=method, params=params)
+    g, ground, h, lab, tree, hag, markers = S.segment(P, box, low=low, seeds=seeds, method=method, params=params,
+                                                     surface=surface or S.SURFACE[method])
     o, st, labs = S.tree_points(P, g, lab, tree, hag)
     cell_area = np.bincount(lab.ravel(), minlength=len(markers) + 1) * g.res**2
     # leaf-off penetration under each crown: share of all returns and of first returns that reach the ground
@@ -114,7 +115,7 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
     SP.assign(trees, model)
     meta = dict(
         laz=str(laz), core=list(core), halo=halo, low=low, crs=crs, n_points=int(len(P["x"])),
-        method=method, n_tree_points=int(tree.sum()), n_trees=len(trees), n_markers=len(markers),
+        method=method, surface=surface or S.SURFACE[method], n_tree_points=int(tree.sum()), n_trees=len(trees), n_markers=len(markers),
         n_inventory=int(len(inv["xy"])) if inv is not None else 0, seconds=round(time.time() - t0, 1),
     )
     (out / "trees.json").write_text(json.dumps(dict(meta=meta, trees=trees)))

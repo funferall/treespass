@@ -78,8 +78,12 @@ def vegetation(P, g, ground, low="under"):
 TOP = dict(a=1.0, b=0.10, lo=1.5, hi=4.0, sigma=1.0)
 # forest: the same reverse (inverted-CHM) watershed with less smoothing and a smaller top radius, sized for
 # forest-grown crowns; with h > 0 the markers are only peaks standing h metres above the saddle to a higher peak
-FOREST = dict(a=0.5, b=0.06, lo=1.0, hi=3.0, sigma=0.5, h=0.0)  # h=0: plain local maxima (best on simulated plots)
+# The forest search radius grows 0.10 m per m of height on the pit-free CHM (on the old max CHM it was 0.06).
+# On 12 fresh simulated plots the pit-free CHM with this radius raised F1 from 0.79 to 0.82 at 20 returns per m2
+# and from 0.77 to 0.80 at 8 (METHODS.md).
+FOREST = dict(a=0.5, b=0.10, lo=1.0, hi=3.0, sigma=0.5, h=0.0)  # h=0: plain local maxima (best on simulated plots)
 METHODS = {"urban": TOP, "forest": FOREST}
+SURFACE = {"urban": "max", "forest": "pitfree"}  # canopy surface each method uses by default
 
 
 def chm(P, g, tree, hag, sigma=None):
@@ -128,11 +132,14 @@ def tops(chs, g, min_h=3.0, p=None, method="urban"):
     return pk[keep]
 
 
-def segment(P, box, low="under", seeds=None, min_h=3.0, method="urban", params=None):
+def segment(P, box, low="under", seeds=None, min_h=3.0, method="urban", params=None, surface="max"):
     """method "urban" (local-maxima tops) or "forest" (h-maxima tops); both grow the crowns with a
     marker-controlled watershed on the inverted, smoothed CHM. params overrides the method's settings.
 
     Returns (ground, chm, labels, tree mask, hag, markers) where markers is a list of dicts.
+
+    surface: "max" (highest vegetation return per cell, closed and smoothed; run() uses SURFACE[method]) or "pitfree" (Khosravipour et al.
+    2014 pit-free CHM from first returns, see ecology.pitfree_chm, then the same smoothing).
 
     seeds: optional (N, 2) array of known trunk positions (e.g. a town inventory, in the working CRS).
     Each seed is snapped to the highest smoothed canopy cell within 1.5 m; extra local maxima more than
@@ -144,6 +151,17 @@ def segment(P, box, low="under", seeds=None, min_h=3.0, method="urban", params=N
     p = dict(METHODS[method])
     p.update(params or {})
     h, chs = chm(P, g, tree, hag, p["sigma"])
+    if surface == "pitfree":
+        from .ecology import pitfree_chm
+
+        cls = P["classification"]
+        vm = (P["return_number"] == 1) & np.isin(cls, (GROUND, LOW, MEDIUM, HIGH))
+        rr, cc = g.rc(P["x"][vm], P["y"][vm])
+        hv = np.where(cls[vm] == GROUND, 0.0, P["z"][vm] - ground[rr, cc])
+        h = pitfree_chm(P["x"][vm], P["y"][vm], hv, g)
+        chs = ndi.gaussian_filter(h, p["sigma"])
+    elif surface != "max":
+        raise ValueError("surface must be max or pitfree")
     markers = []
     if seeds is not None and len(seeds):
         win = int(1.5 / g.res)

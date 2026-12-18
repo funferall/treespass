@@ -66,6 +66,10 @@ python -m treespass run    --laz work/leominster.laz --core 265800,4711600,26630
 python -m treespass forest --run work/leominster --ortho "coq2021/*.jp2" --leaf-model work/leaf.joblib
 python -m treespass viewer --run work/leominster --out work/leominster_view --geoid -29.0 --ground work/leominster.laz
 python -m treespass train-leaf --runs work/t1 work/t2 --inventory trees.gpkg --out work/leaf.joblib
+
+# forest structure and change (METHODS.md): DTM, DSM, nDSM, pit-free CHM, cover, understory, stems, biomass
+python -m treespass structure --run work/leominster --laz work/leominster.laz --dem be_19TBH265710.tif
+python -m treespass vintages  --run work/leominster        # summer NAIP years: crown condition, lasting canopy loss
 ```
 
 The GEOID18 grid is `https://cdn.proj.org/us_noaa_g2018u0.tif`. Without it, `--geoid -28.4` is good to a few
@@ -109,6 +113,28 @@ There is no public stem map for a Massachusetts forest inside the 2021 LiDAR (Ha
 | Cambridge inventory, where the mixture could be used | 0.90 AUC, but street areas with few evergreens split the wrong way, so it is not used there |
 
 In leaf-off hardwood stands the photo suggests some crowns are split in two; conifer stands look right.
+
+## Forest structure and change (December 2026)
+
+`treespass structure` builds the 0.5 m ground (DTM), surface (DSM), object height (nDSM) and pit-free canopy height
+(CHM, Khosravipour et al. 2014) models, and a 10 m grid of canopy cover (three ways), understory density
+(normalized relative point density, Campbell et al. 2018), canopy stems per ha and above-ground biomass (Jucker et al.
+2017 from height and crown width). `--method forest` now splits crowns on the pit-free CHM.
+`treespass vintages` lines up every summer NAIP year with the LiDAR canopy, flags crowns that are lost or weak
+against their peers, and maps canopy loss that lasts, with the 2021 biomass it took. METHODS.md has the references,
+the checks and the limits; in short, for a 1 km box at Leominster:
+
+| Measure | Result |
+| --- | --- |
+| DTM vs MassGIS 2021 0.5 m bare-earth DEM | RMSE 0.18 m, median error 0.02 m |
+| Crown finding on simulated plots, pit-free vs old CHM | F1 0.82 vs 0.79 (20 pts/m²), 0.80 vs 0.77 (8 pts/m²) |
+| Canopy cover above 2 m | CHM 97% at 1 m (Meta 1 m map 97%); leaf-off first returns only 63% |
+| Canopy stems | 352 per ha (canopy trees only; FIA counts about 1,300 per ha of all stems over 2.5 cm) |
+| Above-ground biomass | 131 Mg/ha (Jucker); likely low by up to a third against Massachusetts carbon figures |
+| Photo canopy map vs LiDAR, each summer NAIP year | balanced agreement 0.67 to 0.88 in closed forest |
+
+Summer photos can show canopy that disappears and crowns that turn grey, not growth inside standing forest; that
+needs a second LiDAR flight.
 
 ## Tests
 

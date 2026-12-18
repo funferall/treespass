@@ -1,0 +1,3 @@
+[submodule "eavesdrip"]
+	path = eavesdrip
+	url = https://github.com/funferall/eavesdrip.git

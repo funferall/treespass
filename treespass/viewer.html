@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treespass</title>
+<style>
+  :root { --bg:#f4f3ef; --panel:rgba(255,255,255,.92); --ink:#1d2320; --muted:#5d6661; --line:#d9dcd6; --accent:#2f6b3f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161a18; --panel:rgba(28,33,30,.92); --ink:#e9ece8; --muted:#a3aba6; --line:#343b37; --accent:#8cc79a; } }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #view { position:fixed; inset:0; }
+  .panel { position:fixed; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; backdrop-filter: blur(6px); }
+  #top { left:12px; top:12px; max-width:min(420px, calc(100vw - 24px)); }
+  h1 { font-size:17px; margin:0 0 2px; }
+  .sub { color:var(--muted); font-size:12.5px; margin-bottom:10px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:6px 0; }
+  .row > span.lbl { width:64px; color:var(--muted); font-size:12.5px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .seg button { border:0; background:transparent; color:var(--ink); padding:5px 10px; font:inherit; font-size:13px; cursor:pointer; }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.on { background:var(--accent); color:#fff; }
+  label.chk { display:inline-flex; gap:5px; align-items:center; font-size:13px; margin-right:8px; cursor:pointer; }
+  #legend { left:12px; bottom:12px; max-height:46vh; overflow:auto; width:300px; }
+  #legend h2, #info h2 { font-size:13px; margin:0 0 6px; color:var(--muted); font-weight:600; }
+  .lg { display:flex; align-items:center; gap:8px; padding:2px 4px; border-radius:6px; cursor:pointer; font-size:13px; user-select:none; }
+  .lg:hover { background:rgba(127,127,127,.12); }
+  .lg.off { opacity:.35; }
+  .sw { width:14px; height:14px; border-radius:4px; flex:none; border:1px solid rgba(0,0,0,.15); }
+  .lg .n { margin-left:auto; color:var(--muted); font-variant-numeric: tabular-nums; }
+  #info { right:12px; top:12px; width:290px; display:none; }
+  #info dl { display:grid; grid-template-columns: 110px 1fr; gap:3px 8px; margin:0; font-size:13px; }
+  #info dt { color:var(--muted); }
+  #info dd { margin:0; }
+  #info .close { position:absolute; right:10px; top:8px; border:0; background:none; color:var(--muted); font-size:18px; cursor:pointer; }
+  #msg { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); color:var(--muted); }
+  .note { color:var(--muted); font-size:12px; margin-top:8px; }
+  @media (max-width: 640px) { #legend { width:calc(100vw - 24px); max-height:28vh; } #info { left:12px; right:12px; width:auto; top:auto; bottom:12px; } }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="msg">Loading trees…</div>
+<div class="panel" id="top">
+  <h1 id="title">Treespass</h1>
+  <div class="sub" id="sub"></div>
+  <div class="row"><span class="lbl">Season</span>
+    <div class="seg" id="season">
+      <button data-v="spring">Spring</button><button data-v="summer" class="on">Summer</button><button data-v="autumn">Autumn</button><button data-v="winter">Winter</button>
+    </div>
+  </div>
+  <div class="row"><span class="lbl">Show</span>
+    <div class="seg" id="mode">
+      <button data-v="trees" class="on">Trees</button><button data-v="shells">Measured crowns</button><button data-v="both">Both</button>
+    </div>
+  </div>
+  <div class="row" id="extras"></div>
+  <div class="note">Drag to turn, right-drag to move, scroll to zoom. Click a tree for its details.</div>
+</div>
+<div class="panel" id="legend"><h2>Species type</h2><div id="lgrows"></div>
+  <div class="note">Type comes from the city tree inventory where a tree matches it. Elsewhere it is a guess from the LiDAR alone, right about one time in three; trees it can't place are shown as "Other or unsure".</div>
+</div>
+<div class="panel" id="info"><button class="close" aria-label="Close">×</button><h2>Tree</h2><dl id="dl"></dl></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = (s) => document.querySelector(s);
+const data = await (await fetch('trees.json')).json();
+const T = data.trees;
+$('#title').textContent = data.title;
+$('#sub').textContent = `${T.length.toLocaleString()} trees found in the LiDAR` + (data.meta.low ? '' : '');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+$('#view').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+scene.background = new THREE.Color(dark ? 0x1b2120 : 0xdfe7ea);
+scene.add(new THREE.HemisphereLight(0xf2f6ff, 0x5a5040, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(-300, 500, 250); scene.add(sun);
+
+const us = T.map(t => t.u).sort((a, b) => a - b);
+const ground = us[Math.floor(us.length / 2)] || 0;
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 1, 20000);
+camera.position.set(-260, ground + 260, 330);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, ground, 0); controls.maxPolarAngle = Math.PI * 0.49; controls.update();
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const loader = new GLTFLoader();
+const load = (u) => new Promise((ok, no) => loader.load(u, ok, undefined, no));
+
+// per-tree instance matrices (y-up: x east, y up, z south)
+const mats = T.map(t => {
+  const m = new THREE.Matrix4();
+  m.compose(new THREE.Vector3(t.e, t.u, -t.n), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), t.yaw), new THREE.Vector3(t.d, t.h, t.d));
+  return m;
+});
+const byType = {}; data.types.forEach(k => byType[k] = []);
+T.forEach((t, i) => (byType[t.type] || byType.generic).push(i));
+const hidden = new Set();
+
+const treeGroups = {};   // season -> Group
+let season = 'summer', mode = 'trees';
+async function seasonGroup(s) {
+  if (treeGroups[s]) return treeGroups[s];
+  const gltf = await load(`assets_${s}.glb`);
+  const grp = new THREE.Group();
+  for (const k of data.types) {
+    const node = gltf.scene.getObjectByName(k); if (!node) continue;
+    const ids = byType[k]; if (!ids.length) continue;
+    node.traverse(o => {
+      if (!o.isMesh) return;
+      const im = new THREE.InstancedMesh(o.geometry, o.material, ids.length);
+      ids.forEach((ti, j) => im.setMatrixAt(j, mats[ti]));
+      im.userData = { ids, type: k }; im.frustumCulled = false;
+      grp.add(im);
+    });
+  }
+  treeGroups[s] = grp; return grp;
+}
+let shells = null;
+async function getShells() {
+  if (shells) return shells;
+  const g = await load('shells.glb'); shells = g.scene;
+  shells.traverse(o => { if (o.isMesh) { o.material.transparent = true; o.material.opacity = 0.85; o.material.side = THREE.DoubleSide; } });
+  return shells;
+}
+function applyHidden() {
+  for (const grp of Object.values(treeGroups)) grp.children.forEach(im => im.visible = !hidden.has(im.userData.type));
+}
+async function refresh() {
+  for (const g of Object.values(treeGroups)) scene.remove(g);
+  if (shells) scene.remove(shells);
+  if (mode !== 'shells') scene.add(await seasonGroup(season));
+  if (mode !== 'trees') scene.add(await getShells());
+  applyHidden(); paintLegend();
+}
+
+// legend
+const rgb = (c) => `rgb(${c.map(v => Math.round(v * 255)).join(',')})`;
+function paintLegend() {
+  const rows = data.types.filter(k => byType[k].length).sort((a, b) => byType[b].length - byType[a].length);
+  $('#lgrows').innerHTML = rows.map(k => {
+    const c = (data.colours[k][season === 'autumn' ? 'autumn' : 'summer']);
+    return `<div class="lg ${hidden.has(k) ? 'off' : ''}" data-k="${k}"><span class="sw" style="background:${rgb(c)}"></span>${data.labels[k]}<span class="n">${byType[k].length}</span></div>`;
+  }).join('');
+  document.querySelectorAll('.lg').forEach(el => el.onclick = () => { const k = el.dataset.k; hidden.has(k) ? hidden.delete(k) : hidden.add(k); applyHidden(); paintLegend(); });
+}
+
+for (const id of ['season', 'mode']) {
+  document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = async () => {
+    document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b));
+    if (id === 'season') season = b.dataset.v; else mode = b.dataset.v;
+    await refresh();
+  });
+}
+
+// extra layers in the same frame (eavesdrip buildings, ground)
+const extraNames = { 'buildings.glb': 'Buildings', 'ground.glb': 'Ground' };
+for (const f of data.extras || []) {
+  const lab = document.createElement('label'); lab.className = 'chk';
+  lab.innerHTML = `<input type="checkbox" checked> ${extraNames[f] || f}`;
+  $('#extras').appendChild(lab);
+  load(f).then(g => { scene.add(g.scene); lab.querySelector('input').onchange = (e) => g.scene.visible = e.target.checked; });
+}
+if (!(data.extras || []).length) $('#extras').remove();
+
+// picking
+const ray = new THREE.Raycaster(); const ptr = new THREE.Vector2();
+const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffc400 }));
+ring.rotation.x = Math.PI / 2; ring.visible = false; scene.add(ring);
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  ptr.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const targets = [];
+  if (mode !== 'shells' && treeGroups[season]) targets.push(...treeGroups[season].children.filter(o => o.visible));
+  if (mode !== 'trees' && shells) targets.push(shells);
+  const hit = ray.intersectObjects(targets, true)[0];
+  if (!hit) { $('#info').style.display = 'none'; ring.visible = false; return; }
+  let i;
+  if (hit.object.isInstancedMesh) i = hit.object.userData.ids[hit.instanceId];
+  else { const a = hit.object.geometry.getAttribute('_feature_id_0'); i = a ? Math.round(a.getX(hit.face.a)) : null; }
+  if (i == null) return;
+  show(T[i]);
+});
+$('#info .close').onclick = () => { $('#info').style.display = 'none'; ring.visible = false; };
+function show(t) {
+  const src = t.src === 'inventory' ? `City inventory${t.genus ? ' (' + t.genus + ')' : ''}` : t.src === 'model' ? `LiDAR guess, ${Math.round(t.conf * 100)}% sure` : 'Not enough to say';
+  const rows = [
+    ['Type', data.labels[t.type] || t.type], ['From', src], ['Height', `${t.h.toFixed(1)} m`],
+    ['Crown width', `${t.d.toFixed(1)} m`], ['Crown base', `${t.cbh.toFixed(1)} m above ground`],
+    ['Trunk placed by', t.trunk || '—'], ['Inventory id', t.inv || '—'], ['Tree id', String(t.i)],
+  ];
+  $('#dl').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+  $('#info').style.display = 'block';
+  ring.position.set(t.e, t.u + 0.3, -t.n); ring.scale.setScalar(Math.max(t.d / 2, 1)); ring.visible = true;
+}
+
+await refresh();
+$('#msg').remove();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

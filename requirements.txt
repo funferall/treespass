@@ -8,3 +8,4 @@ pyproj
 shapely
 geopandas
 requests
+rasterio

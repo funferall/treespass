@@ -36,8 +36,38 @@ def label(key):
     return TYPES[key][0] if key in TYPES else "Other or unsure broadleaf"
 
 
+def feature_matrix(trees, names):
+    """Rows of the named features per tree: LiDAR structure from t["features"], NAIP colour from t["naip"]."""
+    F = np.full((len(trees), len(names)), np.nan)
+    for i, t in enumerate(trees):
+        f, n = t.get("features", {}), t.get("naip") or {}
+        for j, k in enumerate(names):
+            v = f.get(k, n.get(k))
+            if v is not None:
+                F[i, j] = v
+    return F
+
+
+def assign(trees, model=None):
+    """Species type per tree: inventory genus first, then the model, else the fallback."""
+    pred = model.predict(feature_matrix(trees, model.features)) if (model is not None and trees) else None
+    for i, t in enumerate(trees):
+        if pred is not None:
+            t["model_type"] = KEYS[int(pred[2][i].argmax())]
+            t["model_conf"] = round(float(pred[1][i]), 3)
+        if t.get("genus") and t["genus"] not in ("", "nan", "None"):
+            t["type"], t["type_src"], t["type_conf"] = type_of_genus(t["genus"]), "inventory", 1.0
+        elif pred is not None:
+            t["type"], t["type_src"], t["type_conf"] = pred[0][i], "model", float(pred[1][i])
+        else:
+            t["type"], t["type_src"], t["type_conf"] = FALLBACK, "none", 0.0
+        t["type_label"] = label(t["type"])
+    return trees
+
+
 class TypeModel:
-    """Gradient boosting on LiDAR structure measures -> one of the 12 types (or the fallback if unsure)."""
+    """Gradient boosting on LiDAR structure (and NAIP colour, when trained with it) -> one of the 12 types,
+    or the fallback when the top probability is under the threshold."""
 
     def __init__(self, threshold=0.35):
         self.threshold = threshold

@@ -101,21 +101,7 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
                     used.add(s)
             if s >= 0:
                 t.update(inv_id=str(inv["id"][s]), genus=str(inv["genus"][s]), dbh_in=float(inv["dbh_in"][s]))
-    # species type: inventory genus first, then the model, else the fallback
-    feats = np.array([[t["features"][f] for f in M.FEATURES] for t in trees]) if trees else np.zeros((0, len(M.FEATURES)))
-    pred = model.predict(feats) if (model is not None and len(trees)) else None
-    for i, t in enumerate(trees):
-        if t.get("genus") and t["genus"] not in ("", "nan", "None"):
-            t["type"] = SP.type_of_genus(t["genus"])
-            t["type_src"], t["type_conf"] = "inventory", 1.0
-            if pred is not None:
-                t["model_type"] = SP.KEYS[int(pred[2][i].argmax())]
-        elif pred is not None:
-            t["type"], t["type_src"], t["type_conf"] = pred[0][i], "model", float(pred[1][i])
-            t["model_type"] = SP.KEYS[int(pred[2][i].argmax())]
-        else:
-            t["type"], t["type_src"], t["type_conf"] = SP.FALLBACK, "none", 0.0
-        t["type_label"] = SP.label(t["type"])
+    SP.assign(trees, model)
     meta = dict(
         laz=str(laz), core=list(core), halo=halo, low=low, crs=crs, n_points=int(len(P["x"])),
         n_tree_points=int(tree.sum()), n_trees=len(trees), n_markers=len(markers),
@@ -125,6 +111,23 @@ def run(laz, out, core, halo=30.0, low="under", inventory=None, model=None, crs=
     write_gpkg(trees, out / "trees.gpkg", crs)
     log(f"{meta['n_trees']} trees from {meta['n_points']:,} points in {meta['seconds']} s")
     return meta, trees
+
+
+def retype(run_dir, model_path):
+    """Assign species types again with a (new) model, e.g. after adding NAIP colour. Rewrites trees.json/.gpkg."""
+    from collections import Counter
+
+    p = Path(run_dir) / "trees.json"
+    d = json.loads(p.read_text())
+    model = SP.TypeModel.load(model_path)
+    missing = [f for f in model.features if f.startswith("n_")]
+    if missing and "naip" not in d["meta"]:
+        raise ValueError("This model uses NAIP colour: run `python -m treespass naip` on the run first")
+    SP.assign(d["trees"], model)
+    d["meta"]["model"] = str(model_path)
+    p.write_text(json.dumps(d))
+    write_gpkg(d["trees"], Path(run_dir) / "trees.gpkg", d["meta"]["crs"])
+    return {f"{s}:{k}": n for (s, k), n in Counter((t["type_src"], t["type"]) for t in d["trees"]).most_common()}
 
 
 def ndi_objects(lab):

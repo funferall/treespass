@@ -1,4 +1,4 @@
-"""python -m treespass <command> ...   (fetch, run, train, assets, export, viewer, verify)"""
+"""python -m treespass <command> ...   (fetch, run, naip, train, types, assets, export, viewer, verify)"""
 
 import argparse
 import json
@@ -51,6 +51,15 @@ def main(argv=None):
     t.add_argument("--out", required=True)
     t.add_argument("--threshold", type=float, default=0.35)
     inv_args(t)
+
+    n = sub.add_parser("naip", help="add leaf-on NAIP colour features to a run (Planetary Computer)")
+    n.add_argument("--run", required=True)
+    n.add_argument("--year", type=int, default=None, help="NAIP year (default: the one closest to --near)")
+    n.add_argument("--near", type=int, default=2021, help="LiDAR flight year")
+
+    y = sub.add_parser("types", help="(re)assign species types in a run with a trained model")
+    y.add_argument("--run", required=True)
+    y.add_argument("--model", required=True)
 
     a = sub.add_parser("assets", help="write the static tree assets (GLB per type and season)")
     a.add_argument("--out", required=True)
@@ -105,6 +114,14 @@ def main(argv=None):
         r = train(a_.runs, a_.inventory, a_.out, threshold=a_.threshold,
                   fields=dict(genus_field=a_.genus_field))
         print(json.dumps({k: v for k, v in r["cv_leave_one_area_out"].items() if k != "per_type"}))
+    elif a_.cmd == "naip":
+        from .naip import add_to_run
+
+        print(json.dumps(add_to_run(a_.run, year=a_.year, near=a_.near)))
+    elif a_.cmd == "types":
+        from .run import retype
+
+        print(json.dumps(retype(a_.run, a_.model)))
     elif a_.cmd == "assets":
         from .assets import build_all
 

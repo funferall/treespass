@@ -35,16 +35,26 @@ def match(trees, inv_xy, radius=3.0):
     return out
 
 
-def labelled(run_dir, inventory, radius=3.0, fields=None):
+def feature_names(run_dirs, naip=None):
+    """LiDAR features, plus NAIP colour when every run has it (or when naip=True)."""
+    from .naip import NAMES
+
+    if naip is None:
+        naip = all("naip" in json.loads((Path(r) / "trees.json").read_text())["meta"] for r in run_dirs)
+    return list(M.FEATURES) + (list(NAMES) if naip else [])
+
+
+def labelled(run_dir, inventory, radius=3.0, fields=None, names=None):
     from .run import load_inventory
 
     d = json.loads((Path(run_dir) / "trees.json").read_text())
     core = d["meta"]["core"]
     inv = load_inventory(inventory, d["meta"]["crs"], core, **(fields or {"genus_field": "genus"}))
     pairs = match(d["trees"], inv["xy"], radius)
+    names = names or M.FEATURES
     F, y, gen, dist = [], [], [], []
     for i, j, dd in pairs:
-        F.append([d["trees"][i]["features"][f] for f in M.FEATURES])
+        F.append(SP.feature_matrix([d["trees"][i]], names)[0])
         y.append(SP.type_of_genus(inv["genus"][j]))
         gen.append(inv["genus"][j])
         dist.append(dd)
@@ -71,8 +81,9 @@ def scores(y_true, y_pred, p=None, keys=None):
     return out
 
 
-def train(run_dirs, inventory, out_path, threshold=0.35, radius=3.0, fields=None, log=print):
-    sets = {Path(r).name: labelled(r, inventory, radius, fields) for r in run_dirs}
+def train(run_dirs, inventory, out_path, threshold=0.35, radius=3.0, fields=None, naip=None, log=print):
+    names_f = feature_names(run_dirs, naip)
+    sets = {Path(r).name: labelled(r, inventory, radius, fields, names_f) for r in run_dirs}
     for n, s in sets.items():
         log(f"{n}: {s['n_trees']} trees found, {s['n_inventory']} in inventory, {s['n_matched']} matched")
     # drop the fallback class from training (genera outside the 12 types)
@@ -83,7 +94,7 @@ def train(run_dirs, inventory, out_path, threshold=0.35, radius=3.0, fields=None
         F = np.concatenate([sets[n]["F"] for n in tr])
         y = np.concatenate([sets[n]["y"] for n in tr])
         k = y != SP.FALLBACK
-        m = SP.TypeModel(threshold).fit(F[k], np.array([SP.KEYS.index(v) for v in y[k]]), M.FEATURES)
+        m = SP.TypeModel(threshold).fit(F[k], np.array([SP.KEYS.index(v) for v in y[k]]), names_f)
         te = sets[hold]
         kt = te["y"] != SP.FALLBACK
         keys, conf, p = m.predict(te["F"][kt])
@@ -92,7 +103,8 @@ def train(run_dirs, inventory, out_path, threshold=0.35, radius=3.0, fields=None
     F = np.concatenate([sets[n]["F"] for n in names])
     y = np.concatenate([sets[n]["y"] for n in names])
     k = y != SP.FALLBACK
-    model = SP.TypeModel(threshold).fit(F[k], np.array([SP.KEYS.index(v) for v in y[k]]), M.FEATURES)
+    model = SP.TypeModel(threshold).fit(F[k], np.array([SP.KEYS.index(v) for v in y[k]]), names_f)
     model.save(out_path)
     counts = {kk: int((y == kk).sum()) for kk in SP.KEYS + [SP.FALLBACK]}
-    return dict(cv_leave_one_area_out=cv, train_counts=counts, areas=names, threshold=threshold)
+    return dict(cv_leave_one_area_out=cv, train_counts=counts, areas=names, threshold=threshold, features=names_f,
+                cv_pairs=dict(true=list(map(str, cv_true)), p=np.concatenate(cv_p).round(4).tolist()))

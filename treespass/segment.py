@@ -74,12 +74,16 @@ def vegetation(P, g, ground, low="under"):
     return tree, hag
 
 
+# tree-top search: radius = clip(TOP_A + TOP_B * height, TOP_LO, TOP_HI) metres; CHM smoothing sigma in cells
+TOP = dict(a=1.0, b=0.10, lo=1.5, hi=4.0, sigma=1.0)
+
+
 def chm(P, g, tree, hag):
     r, c = g.rc(P["x"][tree], P["y"][tree])
     h = np.zeros(g.ny * g.nx)
     np.maximum.at(h, r * g.nx + c, np.clip(hag[tree], 0, 60))
     h = ndi.grey_closing(h.reshape(g.ny, g.nx), size=3)  # pit filling
-    return h, ndi.gaussian_filter(h, 1.5)
+    return h, ndi.gaussian_filter(h, TOP["sigma"])
 
 
 def tops(chs, g, min_h=3.0):
@@ -90,7 +94,7 @@ def tops(chs, g, min_h=3.0):
     if len(pk) == 0:
         return pk
     h = chs[pk[:, 0], pk[:, 1]]
-    rad = np.clip(1.0 + 0.15 * h, 1.5, 5.0) / g.res  # cells; about the crown radius of an urban tree that tall
+    rad = np.clip(TOP["a"] + TOP["b"] * h, TOP["lo"], TOP["hi"]) / g.res  # cells; about the crown radius of an urban tree that tall
     T = cKDTree(pk)
     keep = np.ones(len(pk), bool)
     order = np.argsort(-h)

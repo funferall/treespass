@@ -78,3 +78,22 @@ def test_segment_finds_two_trees():
     big = [k for k in range(1, lab.max() + 1) if (lab == k).sum() * g.res**2 > 10]
     assert len(big) == 2
     assert abs(float(np.median(ground))) < 0.05
+
+
+def test_naip_features_on_synthetic_image():
+    import numpy as np
+    from affine import Affine
+    from treespass import naip
+    from treespass.species import feature_matrix
+    # 4-band image, 1 m pixels, north-up, a bright-NIR disc of radius 4 m around (20, 20)
+    img = np.full((4, 40, 40), 60.0, np.float32)
+    yy, xx = np.mgrid[0:40, 0:40]
+    img[3][(xx + 0.5 - 20) ** 2 + (39.5 - yy - 20) ** 2 < 4] = 200.0
+    tr = Affine(1.0, 0.0, 0.0, 0.0, -1.0, 40.0)
+    trees = [dict(crown_cx=20.0, crown_cy=20.0, crown_diam_m=4.0, features={"h": 10.0})]
+    f = naip.features(trees, img, tr)
+    assert f.shape == (1, len(naip.NAMES))
+    trees[0]["naip"] = dict(zip(naip.NAMES, map(float, f[0])))
+    F = feature_matrix(trees, ["h", "n_ndvi_c", "n_ndvi_r3"])
+    assert F[0, 0] == 10.0
+    assert F[0, 1] > 0.3 > F[0, 2]  # green inside the crown, diluted over the 3 m disk

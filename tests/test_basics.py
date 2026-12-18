@@ -1,0 +1,80 @@
+import json
+
+import numpy as np
+import pytest
+
+from treespass import assets, gltf, segment
+from treespass.export import shell_mesh
+from treespass.measure import NDIR
+from treespass.species import FALLBACK, TYPES, type_of_genus
+
+
+def test_genus_types():
+    assert type_of_genus("Acer") == "maple"
+    assert type_of_genus("Gleditsia") == "locust"
+    assert type_of_genus("Nonesuch") == FALLBACK
+    assert len(TYPES) == 12
+
+
+@pytest.mark.parametrize("ttype", list(TYPES) + [FALLBACK])
+def test_assets_fit_unit_box(ttype):
+    for season in ("summer", "winter"):
+        prims, tris = assets.build_mesh(assets.SPEC[ttype], season, seed=1)
+        P = np.vstack([p["pos"] for p in prims])
+        assert P[:, 2].min() >= -0.05 and P[:, 2].max() <= 1.1
+        assert np.abs(P[:, :2]).max() <= 0.65
+        assert 500 < tris < 25000
+        names = [p["name"] for p in prims]
+        bare = season == "winter" and not assets.SPEC[ttype].get("evergreen")
+        assert ("foliage" in names) != bare
+
+
+def test_glb_roundtrip(tmp_path):
+    g = gltf.GLB()
+    m = assets.add_asset(g, "maple", "summer", 0)
+    table = g.property_table("tree", {"tid": [0.0, 1.0], "type": ["maple", "maple"]})
+    g.instances(m, [[0, 0, 0], [5, 0, 5]], [[0, 0, 0, 1]] * 2, [[4, 8, 4]] * 2, feature_ids=[0, 1], property_table=table)
+    g.write(tmp_path / "a.glb")
+    js, b = gltf.read_glb(tmp_path / "a.glb")
+    assert "EXT_mesh_gpu_instancing" in js["extensionsUsed"]
+    assert js["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"] == 2
+    assert len(b) == js["buffers"][0]["byteLength"]
+
+
+def test_shell_is_closed_and_outward():
+    E = np.full((4, NDIR), 2.0)
+    t = dict(envelope=E.tolist(), crown_base_m=3.0, height_m=8.0, dbh_in=10)
+    V, F, nc = shell_mesh(t, np.zeros(3))
+    Fc = F[np.all(F < nc, axis=1)]
+    # signed volume of the crown part is positive (faces point outward)
+    vol = np.einsum("ij,ij->i", V[Fc[:, 0]], np.cross(V[Fc[:, 1]], V[Fc[:, 2]])).sum() / 6
+    assert vol > 0
+    # every crown edge is shared by exactly two faces
+    e = np.sort(np.vstack([Fc[:, [0, 1]], Fc[:, [1, 2]], Fc[:, [2, 0]]]), axis=1)
+    _, cnt = np.unique(e, axis=0, return_counts=True)
+    assert (cnt == 2).all()
+
+
+def _synthetic():
+    rng = np.random.default_rng(0)
+    pts = []
+    gx, gy = np.meshgrid(np.arange(0, 40, 0.3), np.arange(0, 40, 0.3))
+    pts.append(np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size), np.full(gx.size, 2)])
+    for cx, cy, h, r in [(12, 20, 14, 4.0), (28, 20, 10, 3.0)]:
+        n = 4000
+        u = rng.uniform(-1, 1, (n, 3))
+        u = u[np.linalg.norm(u, axis=1) <= 1]
+        z = h - r + u[:, 2] * r
+        pts.append(np.c_[cx + u[:, 0] * r, cy + u[:, 1] * r, z, np.full(len(u), 5)])
+    A = np.vstack(pts)
+    n = len(A)
+    return dict(x=A[:, 0], y=A[:, 1], z=A[:, 2], classification=A[:, 3].astype(np.uint8),
+                intensity=np.full(n, 100), return_number=np.ones(n, np.uint8), number_of_returns=np.ones(n, np.uint8))
+
+
+def test_segment_finds_two_trees():
+    P = _synthetic()
+    g, ground, h, lab, tree, hag, markers = segment.segment(P, (0, 0, 40, 40), low="none")
+    big = [k for k in range(1, lab.max() + 1) if (lab == k).sum() * g.res**2 > 10]
+    assert len(big) == 2
+    assert abs(float(np.median(ground))) < 0.05

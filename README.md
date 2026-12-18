@@ -70,6 +70,7 @@ python -m treespass train-leaf --runs work/t1 work/t2 --inventory trees.gpkg --o
 # forest structure and change (METHODS.md): DTM, DSM, nDSM, pit-free CHM, cover, understory, stems, biomass
 python -m treespass structure --run work/leominster --laz work/leominster.laz --dem be_19TBH265710.tif
 python -m treespass vintages  --run work/leominster        # summer NAIP years: crown condition, lasting canopy loss
+python -m treespass voxels    --run work/leominster --laz work/leominster.laz   # 3D plant area, gaps, layering
 ```
 
 The GEOID18 grid is `https://cdn.proj.org/us_noaa_g2018u0.tif`. Without it, `--geoid -28.4` is good to a few
@@ -135,6 +136,17 @@ the checks and the limits; in short, for a 1 km box at Leominster:
 
 Summer photos can show canopy that disappears and crowns that turn grey, not growth inside standing forest; that
 needs a second LiDAR flight.
+
+## Voxels (December 2026)
+
+`treespass voxels --run <run> --laz <laz>` (after `structure`) cuts the run into 2 m x 2 m x 1 m voxels and estimates
+plant area density in each from the share of pulses that stop there (MacArthur-Horn / Beer-Lambert, as in leafR and
+lidR), with voxels that too few pulses reach marked unsampled rather than empty. Per 10 m cell it writes plant area
+index, shrub-layer and understory plant area, gap probability by height, foliage height diversity and canopy volume
+classes (Lefsky et al. 1999) to `structure/voxels.tif`, the voxels to `voxels.npz` and the profiles and grain test
+to `voxels.json`. At Leominster: 12.5 pulses per m², mean plant area index 1.27 (leaf-off: mostly wood in hardwoods,
+needles in conifers, so not summer LAI), 60% of pulses reach 2.5 m, evergreen crowns hold 67% of the plant area on 48%
+of the crown area. METHODS.md explains the voxel size and what leaf-off LiDAR can and cannot support.
 
 ## Tests
 

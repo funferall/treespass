@@ -59,6 +59,13 @@ python -m treespass viewer --run work/kendall --out work/kendall_view --geoid-gr
                            --extra buildings.glb ground.glb
 python -m treespass verify --run work/blind_run --inventory trees.gpkg --dbh-field dbh_in
 python -m treespass train  --runs work/t1 work/t2 --inventory trees.gpkg --out work/types.joblib
+
+# forests: tighter crown split, then evergreen or deciduous and a forest tree model per tree
+python -m treespass run    --laz work/leominster.laz --core 265800,4711600,266300,4712100 --out work/leominster \
+                           --method forest
+python -m treespass forest --run work/leominster --ortho "coq2021/*.jp2" --leaf-model work/leaf.joblib
+python -m treespass viewer --run work/leominster --out work/leominster_view --geoid -29.0 --ground work/leominster.laz
+python -m treespass train-leaf --runs work/t1 work/t2 --inventory trees.gpkg --out work/leaf.joblib
 ```
 
 The GEOID18 grid is `https://cdn.proj.org/us_noaa_g2018u0.tif`. Without it, `--geoid -28.4` is good to a few
@@ -78,6 +85,30 @@ Checked against the Cambridge street tree inventory, matching within 3 m.
 Leaf-on NAIP 2021 lifts type accuracy from 33% (LiDAR only) to 37%; the 30 cm NAIP 2023 did worse (34%).
 Less CHM smoothing was the biggest gain for blind tree finding (48% to 58% in Neighborhood Nine).
 Trunks from low-vegetation return density were tried and dropped (at best 27% within 1.5 m).
+
+## Forests (Leominster State Forest, December 2026)
+
+`--method forest` is the same reverse watershed (markers at canopy tops, flooding the inverted canopy height
+model) with less smoothing (0.5 m) and a smaller top-finding radius (1 to 3 m), tuned on simulated plots.
+`treespass forest` then calls each tree evergreen or deciduous and gives it one of six forest models
+(white pine, hemlock, spruce or fir, oak, maple, birch forms), each in three crown-base heights. The form is
+picked from leaf habit and crown shape; it is a look, not a species identification.
+
+Evergreen or deciduous comes from two leaf-off signals, both from spring 2021: how far LiDAR pulses get through
+the crown, and how green the crown is in the MassGIS 15 cm leaf-off photo (`leafoff.py`, registered for relief
+displacement per area). A two-group mixture is fitted per area. A model trained on Cambridge street trees
+(0.93 AUC there, leaving one area out) called far too few evergreens in the forest, so it is only the fallback.
+
+There is no public stem map for a Massachusetts forest inside the 2021 LiDAR (Harvard Forest is outside it), so:
+
+| Check | Result |
+| --- | --- |
+| Simulated plots with known trees (6 plots, 2,121 canopy crowns, 20 pts/m², leaf-off hardwoods and conifers) | forest split finds 70% of crowns with 90% precision (F1 0.79, IoU 0.68); city settings find 58% (F1 0.72). Misses are mostly neighbours merged; even with perfect tree tops the watershed reaches only about 75 to 80% |
+| Leominster State Forest, 500 m box, 25 ha | 8,919 trees (357 per ha); median crown 4.6 m across for trees over 15 m tall |
+| Evergreen share against NOAA C-CAP 2016 forest type (30 m, independent) | 81% of crown area evergreen in C-CAP evergreen forest cells, 26% in deciduous forest cells; 0.93 AUC separating the two |
+| Cambridge inventory, where the mixture could be used | 0.90 AUC, but street areas with few evergreens split the wrong way, so it is not used there |
+
+In leaf-off hardwood stands the photo suggests some crowns are split in two; conifer stands look right.
 
 ## Tests
 

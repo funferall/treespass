@@ -17,7 +17,7 @@ import numpy as np
 from . import assets, gltf
 from .frame import frame as make_frame
 from .measure import BAND, NDIR
-from .species import FALLBACK, TYPES
+from .species import FALLBACK
 
 PROPS = ["tid", "type", "type_label", "type_src", "type_conf", "genus", "inv_id", "height_m",
          "crown_base_m", "crown_diam_m", "ground_z", "trunk_src"]
@@ -52,14 +52,21 @@ def _tileset(out, frame, cells, meta, error=40.0):
     (out / "tileset.json").write_text(json.dumps(ts, indent=1))
 
 
-def shell_mesh(t, enu_base):
-    """Closed crown shell + trunk prism for one tree, in local ENU (z up), around enu_base (trunk foot)."""
+def shell_mesh(t, enu_base, thin=(1, 1)):
+    """Closed crown shell + trunk prism for one tree, in local ENU (z up), around enu_base (trunk foot).
+    thin = (keep every n-th height band, every n-th direction) for big areas."""
     E = np.asarray(t["envelope"], float)
+    bstep, dstep = thin
+    nb0 = len(E)
+    if bstep > 1 or dstep > 1:
+        E = np.array([E[i:i + bstep].max(0) for i in range(0, nb0, bstep)])
+        E = np.array([E[:, j:j + dstep].mean(1) for j in range(0, E.shape[1], dstep)]).T
     nb = len(E)
+    NDIR = E.shape[1]
     cbh, H = t["crown_base_m"], t["height_m"]
-    ang = (np.arange(NDIR) + 0.5) / NDIR * 2 * np.pi
+    ang = (np.arange(NDIR) * dstep + 0.5 * dstep) / (NDIR * dstep) * 2 * np.pi
     cs, sn = np.cos(ang), np.sin(ang)
-    zs = cbh + (np.arange(nb) + 0.5) * BAND
+    zs = cbh + (np.arange(nb) + 0.5) * BAND * bstep
     zs = np.minimum(zs, H - 0.2)
     # crown centre offset: envelope is measured from the trunk axis, as stored
     rings = [np.column_stack([E[i] * cs, E[i] * sn, np.full(NDIR, zs[i])]) for i in range(nb)]
@@ -110,7 +117,7 @@ def export(run_dir, out_dir, center=None, crs=None, grid=None, geoid=None, cell=
     for i, c in enumerate(map(tuple, cid)):
         groups[c].append(i)
     info = dict(version="0.1", run=meta, center=list(center), frame=fr.metadata(), n_trees=len(trees))
-    types = list(TYPES) + [FALLBACK]
+    types = assets.keys_in(trees)
     written = {}
     for season in seasons:
         out = out_dir / f"trees_{season}"
@@ -126,7 +133,7 @@ def export(run_dir, out_dir, center=None, crs=None, grid=None, geoid=None, cell=
                 if not rows:
                     continue
                 if ttype not in meshes:
-                    meshes[ttype] = assets.add_asset(g, ttype, season, seed + types.index(ttype))
+                    meshes[ttype] = assets.add_asset(g, ttype, season, assets.seed_of(ttype, seed))
                 idx = [members[r] for r in rows]
                 e = enu[idx]
                 T = np.column_stack([e[:, 0], e[:, 2], -e[:, 1]])
@@ -160,7 +167,7 @@ def export(run_dir, out_dir, center=None, crs=None, grid=None, geoid=None, cell=
             for r, i in enumerate(members):
                 t = trees[i]
                 v, f, ncrown = shell_mesh(t, enu[i])
-                spec = assets.SPEC.get(t.get("type") or FALLBACK, assets.SPEC[FALLBACK])
+                spec = assets.spec_of(t.get("type") or FALLBACK)
                 c = np.tile(spec["summer"], (len(v), 1))
                 c[ncrown:] = spec["bark"]
                 V.append(v)

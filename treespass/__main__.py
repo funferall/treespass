@@ -81,6 +81,12 @@ def main(argv=None):
     st.add_argument("--dem", default=None, help="bare-earth DEM GeoTIFF(s) (glob) to check the ground model against")
     st.add_argument("--cell", type=float, default=10.0)
 
+    vx = sub.add_parser("voxels", help="3D plant area density, gap probability, canopy volume and layering (needs structure)")
+    vx.add_argument("--run", required=True)
+    vx.add_argument("--laz", required=True, nargs="+")
+    vx.add_argument("--res", type=float, default=2.0, help="voxel width in metres (height is 1 m)")
+    vx.add_argument("--cell", type=float, default=10.0)
+
     vi = sub.add_parser("vintages", help="canopy, crown condition and biomass change across NAIP years")
     vi.add_argument("--run", required=True)
     vi.add_argument("--chm", default=None, help="CHM GeoTIFF (default <run>/structure/chm.tif)")
@@ -159,6 +165,10 @@ def main(argv=None):
         from .ecology import structure
 
         structure(a_.run, a_.laz, dem=a_.dem, cell=a_.cell)
+    elif a_.cmd == "voxels":
+        from .voxels import voxels
+
+        voxels(a_.run, a_.laz, res=a_.res, cell=a_.cell)
     elif a_.cmd == "vintages":
         import os
 
